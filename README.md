@@ -1,7 +1,7 @@
 <!-- readme-sync:repo:start -->
 # kitze\-hotkeys
 
-Typed React hotkeys schema, provider, OS\-aware Kbd components, cheatsheet, and command\-palette adapter\.
+Typed React hotkeys schema, provider, OS\-aware Kbd components, cheatsheet, and command\-palette adapter
 <!-- readme-sync:repo:end -->
 
 <!-- readme-sync:header:start -->
