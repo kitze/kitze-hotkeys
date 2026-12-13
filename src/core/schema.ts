@@ -1,3 +1,4 @@
+import { normalizeComboAliases } from "./parser";
 import type {
   GroupHotkeysOptions,
   HotkeyCategoryGroup,
@@ -13,10 +14,7 @@ import type {
 } from "./types";
 
 function normalizeKeysArray(keys: string | readonly string[]): readonly string[] {
-  if (typeof keys === "string") {
-    return Object.freeze([keys]);
-  }
-  return Object.freeze([...keys]);
+  return Object.freeze(normalizeComboAliases(keys));
 }
 
 function normalizeDefinition<
@@ -209,22 +207,20 @@ export function groupHotkeysByCategory<
     bucket.push(item);
   }
 
-  const orderedCategories: string[] = [];
+  const orderedCategories = new Set<string>();
   if (options?.categoryOrder) {
     for (const cat of options.categoryOrder) {
       if (buckets.has(cat)) {
-        orderedCategories.push(cat);
+        orderedCategories.add(cat);
       }
     }
   }
 
   for (const cat of buckets.keys()) {
-    if (!orderedCategories.includes(cat)) {
-      orderedCategories.push(cat);
-    }
+    orderedCategories.add(cat);
   }
 
-  return orderedCategories.map((category) => ({
+  return Array.from(orderedCategories, (category) => ({
     category,
     items: buckets.get(category) ?? [],
   }));

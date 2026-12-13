@@ -63,6 +63,48 @@ describe("parseHotkeyCombo & parseHotkeyCombos", () => {
     expect(d.steps[0]).toMatchObject({ mod: true, key: "k" });
     expect(d.steps[1]).toMatchObject({ mod: true, key: "s" });
   });
+
+  it("rejects malformed combos, invalid modifiers, trailing separators, and invalid sequence steps", () => {
+    const malformed = [
+      "a+b",
+      "ctrll+k",
+      "k+mod",
+      "mod+",
+      "mod+shift+",
+      "+k",
+      "++",
+      "mod+++",
+      "mod++k",
+      "ctrl+ctrl+k",
+      "shift+shift",
+      "g then a+b",
+      "g then ctrll+k",
+      "g then",
+      "g then ",
+      "then h",
+      "g then then h",
+      "g > > h",
+      "g > ",
+      "> h",
+    ];
+
+    for (const raw of malformed) {
+      expect(parseHotkeyCombo(raw).steps, `expected "${raw}" to be rejected`).toEqual([]);
+      expect(parseHotkeyCombos(raw), `expected "${raw}" combos to be empty`).toEqual([]);
+    }
+
+    // Valid punctuation & spaced-plus combos must still parse cleanly
+    expect(parseHotkeyCombo("mod + +").steps[0]).toMatchObject({
+      mod: true,
+      key: "+",
+    });
+    expect(parseHotkeyCombo(">").steps[0]).toMatchObject({ key: ">" });
+    expect(parseHotkeyCombo("shift+>").steps[0]).toMatchObject({
+      shift: true,
+      key: ">",
+    });
+    expect(parseHotkeyCombo(",").steps[0]).toMatchObject({ key: "," });
+  });
 });
 
 describe("matchesHotkeyEvent", () => {
@@ -127,6 +169,96 @@ describe("matchesHotkeyEvent", () => {
     expect(matchesHotkeyEvent(question, "shift+/")).toBe(true);
     expect(matchesHotkeyEvent(shiftA, "a")).toBe(false);
     expect(matchesHotkeyEvent(shiftA, "shift+a")).toBe(true);
+
+    const bang: KeyboardEventLike = {
+      key: "!",
+      code: "Digit1",
+      shiftKey: true,
+    };
+    expect(matchesHotkeyEvent(bang, "shift+1")).toBe(true);
+  });
+
+  it("preserves logical letters on international layouts (QWERTZ/AZERTY) without physical-code cross-matching", () => {
+    // German QWERTZ: physical KeyY produces logical "Z"
+    const qwertzShiftZ: KeyboardEventLike = {
+      key: "Z",
+      code: "KeyY",
+      shiftKey: true,
+    };
+    expect(matchesHotkeyEvent(qwertzShiftZ, "shift+z")).toBe(true);
+    expect(matchesHotkeyEvent(qwertzShiftZ, "shift+y")).toBe(false);
+
+    // French AZERTY: physical KeyA produces logical "Q"
+    const azertyShiftQ: KeyboardEventLike = {
+      key: "Q",
+      code: "KeyA",
+      shiftKey: true,
+    };
+    expect(matchesHotkeyEvent(azertyShiftQ, "shift+q")).toBe(true);
+    expect(matchesHotkeyEvent(azertyShiftQ, "shift+a")).toBe(false);
+
+    // Non-transformed Alt+letter on QWERTZ should also respect logical letter
+    const qwertzAltZ: KeyboardEventLike = {
+      key: "z",
+      code: "KeyY",
+      altKey: true,
+    };
+    expect(matchesHotkeyEvent(qwertzAltZ, "alt+z", { platform: "windows" })).toBe(
+      true,
+    );
+    expect(matchesHotkeyEvent(qwertzAltZ, "alt+y", { platform: "windows" })).toBe(
+      false,
+    );
+  });
+
+  it("matches standalone modifier bindings against real KeyboardEvents", () => {
+    const shiftEvt = new KeyboardEvent("keydown", {
+      key: "Shift",
+      code: "ShiftLeft",
+      shiftKey: true,
+    });
+    const ctrlEvt = new KeyboardEvent("keydown", {
+      key: "Control",
+      code: "ControlLeft",
+      ctrlKey: true,
+    });
+    const altEvt = new KeyboardEvent("keydown", {
+      key: "Alt",
+      code: "AltLeft",
+      altKey: true,
+    });
+    const metaEvt = new KeyboardEvent("keydown", {
+      key: "Meta",
+      code: "MetaLeft",
+      metaKey: true,
+    });
+    const ctrlShiftEvt = new KeyboardEvent("keydown", {
+      key: "Shift",
+      code: "ShiftLeft",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+
+    expect(matchesHotkeyEvent(shiftEvt, "shift")).toBe(true);
+    expect(matchesHotkeyEvent(ctrlShiftEvt, "shift")).toBe(false);
+    expect(matchesHotkeyEvent(ctrlShiftEvt, "ctrl+shift")).toBe(true);
+    expect(matchesHotkeyEvent(shiftEvt, "ctrl+shift")).toBe(false);
+
+    expect(matchesHotkeyEvent(ctrlEvt, "ctrl")).toBe(true);
+    expect(matchesHotkeyEvent(ctrlEvt, "control")).toBe(true);
+    expect(matchesHotkeyEvent(altEvt, "alt")).toBe(true);
+    expect(matchesHotkeyEvent(metaEvt, "meta")).toBe(true);
+
+    // Platform-dependent standalone "mod"
+    expect(matchesHotkeyEvent(metaEvt, "mod", { platform: "mac" })).toBe(true);
+    expect(matchesHotkeyEvent(ctrlEvt, "mod", { platform: "mac" })).toBe(false);
+    expect(matchesHotkeyEvent(ctrlEvt, "mod", { platform: "windows" })).toBe(
+      true,
+    );
+    expect(matchesHotkeyEvent(metaEvt, "mod", { platform: "windows" })).toBe(
+      false,
+    );
+    expect(matchesHotkeyEvent(ctrlEvt, "mod", { platform: "linux" })).toBe(true);
   });
 
   it("suppresses repeat and IME composition events by default", () => {
@@ -286,5 +418,83 @@ describe("isScopeActive & createSequenceTracker", () => {
     expect(
       tracker.feed({ key: "s", metaKey: true }, candidates, "mac"),
     ).toEqual(["chordSave"]);
+  });
+
+  it("handles repeated prefixes, suffix overlap, and simultaneous shorter/longer sequences", () => {
+    let time = 1000;
+    const tracker = createSequenceTracker({ timeoutMs: 1000, now: () => time });
+
+    // Repeated prefix: "g g h" on "g g g h"
+    const repeated = [
+      { key: "ggh", combo: parseHotkeyCombo("g g h"), payload: "ggh" },
+    ];
+    expect(tracker.feed({ key: "g" }, repeated, "mac")).toEqual([]);
+    time += 100;
+    expect(tracker.feed({ key: "g" }, repeated, "mac")).toEqual([]);
+    time += 100;
+    expect(tracker.feed({ key: "g" }, repeated, "mac")).toEqual([]);
+    time += 100;
+    expect(tracker.feed({ key: "h" }, repeated, "mac")).toEqual(["ggh"]);
+
+    // Suffix overlap: "a b a b c" on "a b a b a b c"
+    const overlap = [
+      { key: "ababc", combo: parseHotkeyCombo("a b a b c"), payload: "ababc" },
+    ];
+    for (const k of ["a", "b", "a", "b", "a", "b"]) {
+      time += 50;
+      expect(tracker.feed({ key: k }, overlap, "mac")).toEqual([]);
+    }
+    time += 50;
+    expect(tracker.feed({ key: "c" }, overlap, "mac")).toEqual(["ababc"]);
+
+    // Simultaneous shorter "g h" and longer "g h i", plus unrelated "h j"
+    const shared = [
+      { key: "gh", combo: parseHotkeyCombo("g h"), payload: "gh" },
+      { key: "ghi", combo: parseHotkeyCombo("g h i"), payload: "ghi" },
+      { key: "hj", combo: parseHotkeyCombo("h j"), payload: "hj" },
+    ];
+    time += 100;
+    expect(tracker.feed({ key: "g" }, shared, "mac")).toEqual([]);
+    time += 100;
+    expect(tracker.feed({ key: "h" }, shared, "mac")).toEqual(["gh"]);
+    // Pressing "i" completes the longer "g h i"
+    time += 100;
+    expect(tracker.feed({ key: "i" }, shared, "mac")).toEqual(["ghi"]);
+
+    // Completing "g h" should NOT start unrelated "h j"
+    time += 100;
+    expect(tracker.feed({ key: "g" }, shared, "mac")).toEqual([]);
+    time += 100;
+    expect(tracker.feed({ key: "h" }, shared, "mac")).toEqual(["gh"]);
+    time += 100;
+    expect(tracker.feed({ key: "j" }, shared, "mac")).toEqual([]);
+  });
+
+  it("preserves in-progress sequence cursors across ignored auto-repeat events without refreshing timeout", () => {
+    let time = 1000;
+    const tracker = createSequenceTracker({ timeoutMs: 800, now: () => time });
+    const candidates = [
+      { key: "gh", combo: parseHotkeyCombo("g then h"), payload: "home" },
+    ];
+
+    // Normal g -> repeated g -> h within original timeout => matches
+    expect(tracker.feed({ key: "g" }, candidates, "mac")).toEqual([]);
+    time = 1300;
+    expect(tracker.feed({ key: "g", repeat: true }, candidates, "mac")).toEqual(
+      [],
+    );
+    expect(tracker.pendingCount).toBe(1);
+    time = 1600;
+    expect(tracker.feed({ key: "h" }, candidates, "mac")).toEqual(["home"]);
+
+    // Normal g (t=2000) -> repeated g (t=2500) -> h (t=2900 > 2000+800) => expired!
+    time = 2000;
+    expect(tracker.feed({ key: "g" }, candidates, "mac")).toEqual([]);
+    time = 2500;
+    expect(tracker.feed({ key: "g", repeat: true }, candidates, "mac")).toEqual(
+      [],
+    );
+    time = 2900;
+    expect(tracker.feed({ key: "h" }, candidates, "mac")).toEqual([]);
   });
 });

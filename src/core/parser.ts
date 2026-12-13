@@ -159,7 +159,7 @@ export function isModifierOnlyKey(key: string): boolean {
   return MODIFIER_ONLY_KEYS.has(key.toLowerCase());
 }
 
-function parseSingleStep(stepRaw: string): ParsedKeyStep {
+function parseSingleStep(stepRaw: string): ParsedKeyStep | null {
   const raw = stepRaw.trim();
   let mod = false;
   let meta = false;
@@ -167,9 +167,9 @@ function parseSingleStep(stepRaw: string): ParsedKeyStep {
   let alt = false;
   let shift = false;
 
-  if (stepRaw === " " || raw === "") {
+  if (stepRaw === " ") {
     return {
-      key: stepRaw.includes(" ") ? " " : "",
+      key: " ",
       mod,
       meta,
       ctrl,
@@ -177,6 +177,10 @@ function parseSingleStep(stepRaw: string): ParsedKeyStep {
       shift,
       raw: stepRaw,
     };
+  }
+
+  if (raw === "") {
+    return null;
   }
 
   if (raw === "+") {
@@ -194,11 +198,20 @@ function parseSingleStep(stepRaw: string): ParsedKeyStep {
   let tokens: string[];
   if (raw.endsWith("++")) {
     const prefix = raw.slice(0, -2);
-    tokens = prefix
-      ? [...prefix.split("+").filter(Boolean), "+"]
-      : ["+"];
+    if (!prefix) {
+      return null;
+    }
+    const prefixParts = prefix.split("+");
+    if (prefixParts.some((part) => part.length === 0)) {
+      return null;
+    }
+    tokens = [...prefixParts, "+"];
   } else {
-    tokens = raw.split("+").filter((part) => part.length > 0);
+    const parts = raw.split("+");
+    if (parts.some((part) => part.length === 0)) {
+      return null;
+    }
+    tokens = parts;
   }
 
   let key = "";
@@ -208,18 +221,48 @@ function parseSingleStep(stepRaw: string): ParsedKeyStep {
     const modifier = MODIFIER_ALIASES[lower];
     const isLast = i === tokens.length - 1;
 
-    if (modifier && !isLast) {
-      if (modifier === "mod") mod = true;
-      else if (modifier === "meta") meta = true;
-      else if (modifier === "ctrl") ctrl = true;
-      else if (modifier === "alt") alt = true;
-      else if (modifier === "shift") shift = true;
-    } else if (modifier && isLast && key === "") {
-      // Allow binding a modifier key itself (e.g. "shift") if no other key was given
-      key = modifier === "mod" ? "meta" : modifier;
+    if (!isLast) {
+      if (!modifier) {
+        return null;
+      }
+      if (modifier === "mod") {
+        if (mod) return null;
+        mod = true;
+      } else if (modifier === "meta") {
+        if (meta) return null;
+        meta = true;
+      } else if (modifier === "ctrl") {
+        if (ctrl) return null;
+        ctrl = true;
+      } else if (modifier === "alt") {
+        if (alt) return null;
+        alt = true;
+      } else if (modifier === "shift") {
+        if (shift) return null;
+        shift = true;
+      }
+    } else if (modifier) {
+      // Allow binding a modifier key itself (e.g. "shift", "ctrl", "mod", "ctrl+shift")
+      if (
+        (modifier === "mod" && mod) ||
+        (modifier === "meta" && meta) ||
+        (modifier === "ctrl" && ctrl) ||
+        (modifier === "alt" && alt) ||
+        (modifier === "shift" && shift)
+      ) {
+        return null;
+      }
+      key = modifier;
     } else {
       key = normalizeKeyToken(token);
+      if (!key) {
+        return null;
+      }
     }
+  }
+
+  if (!key) {
+    return null;
   }
 
   return {
@@ -235,9 +278,9 @@ function parseSingleStep(stepRaw: string): ParsedKeyStep {
 
 /**
  * Splits a single combo string (possibly a sequence/chord like `"g then h"` or `"mod+k mod+s"`)
- * into individual step strings.
+ * into individual step strings. Returns `null` if sequence delimiters are malformed.
  */
-function splitSequenceSteps(combo: string): string[] {
+function splitSequenceSteps(combo: string): string[] | null {
   if (combo === " ") {
     return [" "];
   }
@@ -247,10 +290,26 @@ function splitSequenceSteps(combo: string): string[] {
     return [];
   }
 
-  // Mark explicit sequence delimiters ("then" or spaced ">")
-  const withSentinels = trimmed
-    .replace(/\s+then\s+/gi, "\0")
-    .replace(/\s+>\s+/g, "\0");
+  // Reject dangling leading/trailing sequence delimiters ("then g", "g then", "> h", "g >")
+  if (
+    /^then(?:\s+|$)/i.test(trimmed) ||
+    /\s+then$/i.test(trimmed) ||
+    /^>\s+/.test(trimmed) ||
+    /\s+>$/.test(trimmed)
+  ) {
+    return null;
+  }
+
+  // Replace explicit sequence delimiters ("then" or spaced ">") one by one
+  // so consecutive delimiters like "g then then h" or "g > > h" produce empty segments.
+  let withSentinels = trimmed;
+  let prev = "";
+  while (withSentinels !== prev) {
+    prev = withSentinels;
+    withSentinels = withSentinels
+      .replace(/(^|\s|\0)then(?=\s|\0|$)/gi, "$1\0")
+      .replace(/(^|\s|\0)>(?=\s|\0)/g, "$1\0");
+  }
 
   // Normalize whitespace around "+" inside each segment so `"mod + k"` stays one step
   const segments = withSentinels.split("\0");
@@ -259,7 +318,7 @@ function splitSequenceSteps(combo: string): string[] {
   for (const segment of segments) {
     const normalizedPlus = segment.trim().replace(/\s*\+\s*/g, "+");
     if (!normalizedPlus) {
-      continue;
+      return null;
     }
     const parts = normalizedPlus.split(/\s+/).filter(Boolean);
     steps.push(...parts);
@@ -314,11 +373,45 @@ export function splitComboAliases(input: string): string[] {
 }
 
 /**
+ * Normalizes a string (with optional comma-separated aliases) or array of strings
+ * into a flat list of individual combo alias strings.
+ */
+export function normalizeComboAliases(input: HotkeyComboInput): string[] {
+  const rawList = typeof input === "string" ? [input] : input;
+  const aliases: string[] = [];
+
+  for (const item of rawList) {
+    aliases.push(...splitComboAliases(item));
+  }
+
+  return aliases;
+}
+
+/**
  * Parses a single hotkey combo or multi-step sequence (e.g. `"mod+k"`, `"g then h"`, `"mod+k mod+s"`).
  */
 export function parseHotkeyCombo(combo: string): ParsedHotkeyCombo {
   const stepStrings = splitSequenceSteps(combo);
-  const steps = stepStrings.map(parseSingleStep).filter((s) => s.key !== "");
+  if (!stepStrings || stepStrings.length === 0) {
+    return {
+      steps: [],
+      isSequence: false,
+      raw: combo,
+    };
+  }
+
+  const steps: ParsedKeyStep[] = [];
+  for (const stepStr of stepStrings) {
+    const parsed = parseSingleStep(stepStr);
+    if (!parsed) {
+      return {
+        steps: [],
+        isSequence: false,
+        raw: combo,
+      };
+    }
+    steps.push(parsed);
+  }
 
   return {
     steps,
@@ -331,15 +424,13 @@ export function parseHotkeyCombo(combo: string): ParsedHotkeyCombo {
  * Parses one or more hotkey combo inputs (string with optional comma-separated aliases, or string array).
  */
 export function parseHotkeyCombos(input: HotkeyComboInput): ParsedHotkeyCombo[] {
-  const rawList = typeof input === "string" ? [input] : input;
+  const aliases = normalizeComboAliases(input);
   const parsed: ParsedHotkeyCombo[] = [];
 
-  for (const item of rawList) {
-    for (const alias of splitComboAliases(item)) {
-      const combo = parseHotkeyCombo(alias);
-      if (combo.steps.length > 0) {
-        parsed.push(combo);
-      }
+  for (const alias of aliases) {
+    const combo = parseHotkeyCombo(alias);
+    if (combo.steps.length > 0) {
+      parsed.push(combo);
     }
   }
 

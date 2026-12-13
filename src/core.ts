@@ -19,6 +19,7 @@ export type {
   MergeHotkeyRecords,
   NormalizedCategoryOf,
   NormalizedHotkeyDefinition,
+  NormalizedKeys,
   ParsedHotkeyCombo,
   ParsedKeyStep,
   Platform,
@@ -32,6 +33,7 @@ export type { NavigatorLike } from "./core/platform";
 
 export {
   isModifierOnlyKey,
+  normalizeComboAliases,
   normalizeEventCode,
   normalizeKeyToken,
   parseHotkeyCombo,

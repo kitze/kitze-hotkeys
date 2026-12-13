@@ -7,8 +7,10 @@ import {
   mergeHotkeys,
   resolveHotkeyList,
   type HotkeyCategoryOf,
+  type HotkeyComboInput,
   type HotkeyHandlers,
   type HotkeyIdOf,
+  type NormalizedHotkeyDefinition,
   type RequiredHotkeyHandlers,
 } from "../../core";
 
@@ -143,6 +145,79 @@ describe("defineHotkeys", () => {
       "toggleTheme" | "search" | "openChat"
     >();
   });
+
+  it("normalizes comma-separated aliases consistently with array aliases and literal comma", () => {
+    const schema = defineHotkeys({
+      commaAliases: {
+        keys: "mod+k, ctrl+p",
+        label: "Search",
+      },
+      arrayWithComma: {
+        keys: ["mod+k, ctrl+p", "alt+x"],
+        label: "Multi",
+      },
+      literalComma: {
+        keys: ",",
+        label: "Comma",
+      },
+      modComma: {
+        keys: "mod+,, ctrl+.",
+        label: "Settings",
+      },
+    });
+
+    expect(schema.get("commaAliases").keys).toEqual(["mod+k", "ctrl+p"]);
+    expect(schema.get("commaAliases").primaryKey).toBe("mod+k");
+    expect(schema.get("arrayWithComma").keys).toEqual([
+      "mod+k",
+      "ctrl+p",
+      "alt+x",
+    ]);
+    expect(schema.get("literalComma").keys).toEqual([","]);
+    expect(schema.get("literalComma").primaryKey).toBe(",");
+    expect(schema.get("modComma").keys).toEqual(["mod+,", "ctrl+."]);
+    expect(schema.get("modComma").primaryKey).toBe("mod+,");
+  });
+
+  it("types normalized keys as readonly arrays across literal, tuple, mutable array, and union inputs", () => {
+    const mutableKeys: string[] = ["mod+k", "ctrl+p"];
+    const unionKeys = "mod+k" as HotkeyComboInput;
+
+    const schema = defineHotkeys({
+      literal: { keys: "mod+k", label: "Literal" },
+      readonlyTuple: {
+        keys: ["mod+k", "ctrl+p"] as const,
+        label: "Tuple",
+      },
+      mutableArray: { keys: mutableKeys, label: "Mutable" },
+      unionInput: { keys: unionKeys, label: "Union" },
+    });
+
+    expectTypeOf(schema.get("literal").keys).toEqualTypeOf<
+      readonly ["mod+k"]
+    >();
+    expectTypeOf(schema.get("readonlyTuple").keys).toEqualTypeOf<
+      readonly ["mod+k", "ctrl+p"]
+    >();
+    expectTypeOf(schema.get("mutableArray").keys).toEqualTypeOf<
+      readonly string[]
+    >();
+    expectTypeOf(schema.get("unionInput").keys).toEqualTypeOf<
+      readonly [string] | readonly string[]
+    >();
+
+    type MutableNorm = NormalizedHotkeyDefinition<
+      "m",
+      { keys: string[]; label: "M" }
+    >;
+    expectTypeOf<MutableNorm["keys"]>().toEqualTypeOf<readonly string[]>();
+
+    // Negative compile-time check: normalized keys are frozen/readonly and must not expose .push()
+    const keys = schema.get("mutableArray").keys;
+    // @ts-expect-error push does not exist on readonly string[]
+    void keys.push;
+    expect(Object.isFrozen(keys)).toBe(true);
+  });
 });
 
 describe("groupHotkeysByCategory", () => {
@@ -181,5 +256,17 @@ describe("groupHotkeysByCategory", () => {
       "Other",
     ]);
     expect(groups[1]?.items.map((i) => i.id)).toEqual(["a"]);
+  });
+
+  it("deduplicates repeated categoryOrder entries so each group appears once", () => {
+    const groups = groupHotkeysByCategory(schema, {
+      categoryOrder: ["Editor", "Editor", "Global", "Editor"],
+    });
+    expect(groups.map((g) => g.category)).toEqual([
+      "Editor",
+      "Global",
+      "General",
+    ]);
+    expect(groups[0]?.items.map((i) => i.id)).toEqual(["a", "c"]);
   });
 });

@@ -108,13 +108,20 @@ export type NormalizedCategoryOf<TDef extends HotkeyDefinitionInput> =
       : "General"
     : "General";
 
+export type NormalizedKeys<K extends HotkeyComboInput> =
+  K extends string
+    ? K extends `${string},${string}`
+      ? readonly string[]
+      : readonly [K]
+    : K extends readonly string[]
+      ? readonly [...K]
+      : never;
+
 export type NormalizedHotkeyDefinition<
   TId extends string,
   TDef extends HotkeyDefinitionInput,
-> = HotkeyDefinition<TId, NormalizedCategoryOf<TDef>> & {
-  readonly keys: TDef["keys"] extends readonly string[]
-    ? TDef["keys"]
-    : readonly [TDef["keys"] & string];
+> = Omit<HotkeyDefinition<TId, NormalizedCategoryOf<TDef>>, "keys"> & {
+  readonly keys: NormalizedKeys<TDef["keys"]>;
 };
 
 export type HotkeyRecordFromTuple<

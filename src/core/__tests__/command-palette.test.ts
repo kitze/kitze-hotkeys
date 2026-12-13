@@ -115,6 +115,43 @@ describe("toCommandItems", () => {
       withUnboundDisabled.find((i) => i.id === "hiddenShortcut"),
     ).toBeDefined();
   });
+
+  it("does not invoke onAfterSelect when selecting an unbound non-disabled command item", () => {
+    const onAfterSelect = vi.fn();
+    const items = toCommandItems(schema, {}, { disableUnbound: false, onAfterSelect });
+    const unbound = items.find((i) => i.id === "toggleTheme")!;
+
+    expect(unbound.disabled).toBe(false);
+    unbound.onSelect();
+    expect(onAfterSelect).not.toHaveBeenCalled();
+  });
+
+  it("normalizes comma-separated aliases and formats Enter consistently in toCommandItems", () => {
+    const aliasSchema = defineHotkeys({
+      search: {
+        keys: "mod+k, ctrl+p",
+        label: "Search",
+      },
+      submit: {
+        keys: "mod+enter",
+        label: "Submit",
+      },
+    });
+
+    const macItems = toCommandItems(aliasSchema, {}, { platform: "mac" });
+    const searchMac = macItems.find((i) => i.id === "search")!;
+    expect(searchMac.shortcut).toBe("mod+k");
+    expect(searchMac.shortcuts).toEqual(["mod+k", "ctrl+p"]);
+    expect(searchMac.displayKeys).toEqual(["⌘", "K"]);
+    expect(searchMac.displaySteps).toEqual([["⌘", "K"]]);
+    expect(searchMac.displayShortcut).toBe("⌘K");
+
+    const winItems = toCommandItems(aliasSchema, {}, { platform: "windows" });
+    const submitWin = winItems.find((i) => i.id === "submit")!;
+    expect(submitWin.displayKeys).toEqual(["Ctrl", "Enter"]);
+    expect(submitWin.displaySteps).toEqual([["Ctrl", "Enter"]]);
+    expect(submitWin.displayShortcut).toBe("Ctrl+Enter");
+  });
 });
 
 describe("filterHotkeys", () => {

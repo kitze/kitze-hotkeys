@@ -1,6 +1,7 @@
 import * as React from "react";
 
 import { filterHotkeys } from "../core/command-palette";
+import { normalizeComboAliases } from "../core/parser";
 import { groupHotkeysByCategory, resolveHotkeyList } from "../core/schema";
 import type {
   HotkeyDefinition,
@@ -214,11 +215,15 @@ export function ShortcutsCheatsheet({
                   className={cx("m-0 list-none space-y-1 p-0", classNames?.list)}
                 >
                   {group.items.map((item) => {
+                    const normalizedAliases = normalizeComboAliases(item.keys);
+                    const primaryAlias = item.primaryKey
+                      ? normalizeComboAliases(item.primaryKey)[0]
+                      : undefined;
                     const combosToRender = showAllCombos
-                      ? item.keys
-                      : item.primaryKey
-                        ? [item.primaryKey]
-                        : item.keys.slice(0, 1);
+                      ? normalizedAliases
+                      : primaryAlias
+                        ? [primaryAlias]
+                        : normalizedAliases.slice(0, 1);
 
                     const defaultNode = (
                       <li

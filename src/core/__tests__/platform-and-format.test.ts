@@ -71,10 +71,17 @@ describe("formatKeyToken", () => {
     expect(formatKeyToken("meta", { platform: "linux" })).toBe("Super");
     expect(formatKeyToken("alt", { platform: "windows" })).toBe("Alt");
     expect(formatKeyToken("shift", { platform: "linux" })).toBe("Shift");
-    expect(formatKeyToken("enter", { platform: "windows" })).toBe("↵");
+    expect(formatKeyToken("enter", { platform: "windows" })).toBe("Enter");
+    expect(
+      formatKeyToken("enter", { platform: "windows", style: "symbols" }),
+    ).toBe("↵");
     expect(
       formatKeyToken("enter", { platform: "windows", style: "text" }),
     ).toBe("Enter");
+    expect(formatKeyToken("enter", { platform: "linux" })).toBe("Enter");
+    expect(
+      formatKeyToken("enter", { platform: "linux", style: "symbols" }),
+    ).toBe("↵");
     expect(formatKeyToken("escape", { platform: "linux" })).toBe("Esc");
     expect(formatKeyToken("space", { platform: "windows" })).toBe("Space");
     expect(formatKeyToken("⌘", { platform: "windows" })).toBe("⌘");
@@ -143,5 +150,29 @@ describe("formatHotkeyDisplay & formatHotkeySteps", () => {
     expect(splitShortcutTokens(["mod", "k"], { platform: "windows" })).toEqual([
       ["Ctrl", "K"],
     ]);
+    // Literal space and "space" both render a Space keycap
+    expect(splitShortcutTokens(" ", { platform: "mac" })).toEqual([["Space"]]);
+    expect(splitShortcutTokens("space", { platform: "windows" })).toEqual([
+      ["Space"],
+    ]);
+    // Comma-separated aliases select the primary combo cleanly
+    expect(splitShortcutTokens("mod+k, ctrl+p", { platform: "mac" })).toEqual([
+      ["⌘", "K"],
+    ]);
+    expect(splitShortcutTokens(",", { platform: "mac" })).toEqual([[","]]);
+    expect(splitShortcutTokens("mod+,", { platform: "mac" })).toEqual([
+      ["⌘", ","],
+    ]);
+  });
+
+  it("formats Enter consistently across all formatting APIs per platform", () => {
+    for (const platform of ["mac", "windows", "linux"] as const) {
+      const expected = platform === "mac" ? "↵" : "Enter";
+      expect(formatKeyToken("enter", { platform })).toBe(expected);
+      expect(formatHotkeySteps("enter", { platform })).toEqual([[expected]]);
+      expect(getDisplayKeys("enter", { platform })).toEqual([expected]);
+      expect(formatHotkeyDisplay("enter", { platform })).toBe(expected);
+      expect(splitShortcutTokens("enter", { platform })).toEqual([[expected]]);
+    }
   });
 });

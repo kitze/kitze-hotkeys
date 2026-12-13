@@ -1,5 +1,7 @@
 import * as React from "react";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { hydrateRoot } from "react-dom/client";
+import { renderToString } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -11,6 +13,7 @@ import {
   menuShortcutKeys,
   ShortcutsCheatsheet,
   useHotkey,
+  usePlatform,
 } from "../../index";
 
 const demoHotkeys = defineHotkeys({
@@ -282,5 +285,258 @@ describe("<ShortcutsCheatsheet />", () => {
     expect(screen.getByText("Internal Diagnostics")).toBeDefined();
     expect(screen.queryByText("Open quick command search")).toBeNull();
     expect(screen.getByTestId("wrapped-togglePalette")).toBeDefined();
+  });
+
+  it("renders literal Space bindings in KbdShortcuts, MenuShortcut, and ShortcutsCheatsheet", () => {
+    const spaceSchema = defineHotkeys({
+      playLiteral: { keys: " ", label: "Play (literal)", category: "Media" },
+      playWord: { keys: "space", label: "Play (word)", category: "Media" },
+    });
+
+    const { container: kbdContainer } = render(
+      <div>
+        <KbdShortcuts keys=" " platform="mac" data-testid="kbd-space-literal" />
+        <KbdShortcuts keys="space" platform="windows" data-testid="kbd-space-word" />
+        <MenuShortcut shortcut=" " platform="mac" data-testid="menu-space-literal" />
+        <ShortcutsCheatsheet hotkeys={spaceSchema} platform="mac" />
+      </div>,
+    );
+
+    expect(
+      Array.from(
+        screen.getByTestId("kbd-space-literal").querySelectorAll("kbd"),
+      ).map((k) => k.textContent),
+    ).toEqual(["Space"]);
+    expect(
+      Array.from(
+        screen.getByTestId("kbd-space-word").querySelectorAll("kbd"),
+      ).map((k) => k.textContent),
+    ).toEqual(["Space"]);
+    expect(
+      Array.from(
+        screen.getByTestId("menu-space-literal").querySelectorAll("kbd"),
+      ).map((k) => k.textContent),
+    ).toEqual(["Space"]);
+
+    const literalRow = kbdContainer.querySelector(
+      '[data-hotkey-id="playLiteral"]',
+    ) as HTMLElement;
+    expect(
+      Array.from(literalRow.querySelectorAll("kbd")).map((k) => k.textContent),
+    ).toEqual(["Space"]);
+  });
+
+  it("renders comma-separated aliases, literal commas, and deduplicated categoryOrder cleanly", () => {
+    const aliasSchema = defineHotkeys({
+      search: {
+        keys: "mod+k, ctrl+p",
+        label: "Search",
+        category: "Global",
+      },
+      settings: {
+        keys: "mod+,, ctrl+.",
+        label: "Settings",
+        category: "Global",
+      },
+      commaOnly: {
+        keys: ",",
+        label: "Repeat Comma",
+        category: "Navigation",
+      },
+    });
+
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const { rerender } = render(
+      <ShortcutsCheatsheet
+        hotkeys={aliasSchema}
+        platform="mac"
+        categoryOrder={["Global", "Global", "Navigation"]}
+        showAllCombos={false}
+      />,
+    );
+
+    // No duplicate category groups or duplicate-key warnings
+    const headings = Array.from(
+      document.querySelectorAll('[data-slot="shortcuts-cheatsheet-group-title"]'),
+    ).map((el) => el.textContent);
+    expect(headings).toEqual(["Global", "Navigation"]);
+    expect(consoleError).not.toHaveBeenCalled();
+
+    const searchRow = document.querySelector(
+      '[data-hotkey-id="search"]',
+    ) as HTMLElement;
+    expect(
+      Array.from(searchRow.querySelectorAll("kbd")).map((k) => k.textContent),
+    ).toEqual(["⌘", "K"]);
+
+    const settingsRow = document.querySelector(
+      '[data-hotkey-id="settings"]',
+    ) as HTMLElement;
+    expect(
+      Array.from(settingsRow.querySelectorAll("kbd")).map((k) => k.textContent),
+    ).toEqual(["⌘", ","]);
+
+    const commaRow = document.querySelector(
+      '[data-hotkey-id="commaOnly"]',
+    ) as HTMLElement;
+    expect(
+      Array.from(commaRow.querySelectorAll("kbd")).map((k) => k.textContent),
+    ).toEqual([","]);
+
+    // With showAllCombos={true}, both comma-separated aliases render separately
+    rerender(
+      <ShortcutsCheatsheet
+        hotkeys={aliasSchema}
+        platform="mac"
+        showAllCombos
+      />,
+    );
+    expect(
+      Array.from(
+        (
+          document.querySelector('[data-hotkey-id="search"]') as HTMLElement
+        ).querySelectorAll("kbd"),
+      ).map((k) => k.textContent),
+    ).toEqual(["⌘", "K", "⌃", "P"]);
+    expect(
+      Array.from(
+        (
+          document.querySelector('[data-hotkey-id="settings"]') as HTMLElement
+        ).querySelectorAll("kbd"),
+      ).map((k) => k.textContent),
+    ).toEqual(["⌘", ",", "⌃", "."]);
+
+    consoleError.mockRestore();
+  });
+});
+
+describe("SSR hydration platform detection", () => {
+  it("hydrates without mismatch when server (linux) and client (mac) platforms differ, while preserving explicit overrides", () => {
+    const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(
+      window.navigator,
+      "platform",
+    );
+    const originalUserAgentDescriptor = Object.getOwnPropertyDescriptor(
+      window.navigator,
+      "userAgent",
+    );
+
+    function PlatformProbe() {
+      const detected = usePlatform();
+      return (
+        <div>
+          <span data-testid="detected">{detected}</span>
+          <Kbd data-testid="auto-kbd">mod</Kbd>
+          <Kbd data-testid="explicit-kbd" platform="windows">
+            mod
+          </Kbd>
+        </div>
+      );
+    }
+
+    const app = (
+      <HotkeyProvider>
+        <PlatformProbe />
+      </HotkeyProvider>
+    );
+
+    const standalone = <PlatformProbe />;
+
+    try {
+      // Simulate server rendering (Linux / no Mac navigator)
+      Object.defineProperty(window.navigator, "platform", {
+        value: "Linux x86_64",
+        configurable: true,
+      });
+      Object.defineProperty(window.navigator, "userAgent", {
+        value: "Mozilla/5.0 (X11; Linux x86_64)",
+        configurable: true,
+      });
+
+      const providerHtml = renderToString(app);
+      const standaloneHtml = renderToString(standalone);
+
+      expect(providerHtml).toContain('data-platform="linux"');
+      expect(providerHtml).toContain("Ctrl");
+      expect(standaloneHtml).toContain('data-platform="linux"');
+
+      // Switch client navigator to macOS before hydration
+      Object.defineProperty(window.navigator, "platform", {
+        value: "MacIntel",
+        configurable: true,
+      });
+      Object.defineProperty(window.navigator, "userAgent", {
+        value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+        configurable: true,
+      });
+
+      const onRecoverableError = vi.fn();
+      const container1 = document.createElement("div");
+      container1.innerHTML = providerHtml;
+      document.body.appendChild(container1);
+
+      let root1: ReturnType<typeof hydrateRoot>;
+      act(() => {
+        root1 = hydrateRoot(container1, app, { onRecoverableError });
+      });
+
+      expect(onRecoverableError).not.toHaveBeenCalled();
+      expect(
+        container1.querySelector('[data-testid="detected"]')?.textContent,
+      ).toBe("mac");
+      expect(
+        container1.querySelector('[data-testid="auto-kbd"]')?.textContent,
+      ).toBe("⌘");
+      expect(
+        container1.querySelector('[data-testid="auto-kbd"]')?.getAttribute("data-platform"),
+      ).toBe("mac");
+      expect(
+        container1.querySelector('[data-testid="explicit-kbd"]')?.textContent,
+      ).toBe("Ctrl");
+
+      act(() => {
+        root1!.unmount();
+      });
+      container1.remove();
+
+      // Also verify standalone usePlatform() hydration without <HotkeyProvider>
+      const container2 = document.createElement("div");
+      container2.innerHTML = standaloneHtml;
+      document.body.appendChild(container2);
+
+      let root2: ReturnType<typeof hydrateRoot>;
+      act(() => {
+        root2 = hydrateRoot(container2, standalone, { onRecoverableError });
+      });
+
+      expect(onRecoverableError).not.toHaveBeenCalled();
+      expect(
+        container2.querySelector('[data-testid="detected"]')?.textContent,
+      ).toBe("mac");
+      expect(
+        container2.querySelector('[data-testid="auto-kbd"]')?.textContent,
+      ).toBe("⌘");
+
+      act(() => {
+        root2!.unmount();
+      });
+      container2.remove();
+    } finally {
+      if (originalPlatformDescriptor) {
+        Object.defineProperty(
+          window.navigator,
+          "platform",
+          originalPlatformDescriptor,
+        );
+      }
+      if (originalUserAgentDescriptor) {
+        Object.defineProperty(
+          window.navigator,
+          "userAgent",
+          originalUserAgentDescriptor,
+        );
+      }
+    }
   });
 });

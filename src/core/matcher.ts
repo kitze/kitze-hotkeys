@@ -197,6 +197,50 @@ export function isScopeActive(
   return effectiveScopes.some((scope) => activeScopes.includes(scope));
 }
 
+const STANDALONE_MODIFIERS = new Set(["mod", "meta", "ctrl", "alt", "shift"]);
+
+function isAsciiLetter(value: string): boolean {
+  return value.length === 1 && value >= "a" && value <= "z";
+}
+
+function matchesStandaloneModifierKey(
+  event: KeyboardEventLike,
+  targetModifier: "meta" | "ctrl" | "alt" | "shift",
+): boolean {
+  const normalizedEventKey = normalizeKeyToken(event.key);
+  switch (targetModifier) {
+    case "meta":
+      return (
+        normalizedEventKey === "meta" ||
+        normalizedEventKey === "os" ||
+        event.code === "MetaLeft" ||
+        event.code === "MetaRight" ||
+        event.code === "OSLeft" ||
+        event.code === "OSRight"
+      );
+    case "ctrl":
+      return (
+        normalizedEventKey === "control" ||
+        normalizedEventKey === "ctrl" ||
+        event.code === "ControlLeft" ||
+        event.code === "ControlRight"
+      );
+    case "alt":
+      return (
+        normalizedEventKey === "alt" ||
+        normalizedEventKey === "altgraph" ||
+        event.code === "AltLeft" ||
+        event.code === "AltRight"
+      );
+    case "shift":
+      return (
+        normalizedEventKey === "shift" ||
+        event.code === "ShiftLeft" ||
+        event.code === "ShiftRight"
+      );
+  }
+}
+
 /**
  * Matches a single `KeyboardEvent` against a parsed `ParsedKeyStep`.
  */
@@ -224,6 +268,27 @@ export function matchesHotkeyStep(
   const actualAlt = Boolean(event.altKey);
   const actualShift = Boolean(event.shiftKey);
 
+  // Standalone modifier binding (e.g. "shift", "ctrl", "alt", "meta", "mod", "ctrl+shift")
+  if (STANDALONE_MODIFIERS.has(step.key)) {
+    const targetModifier: "meta" | "ctrl" | "alt" | "shift" =
+      step.key === "mod"
+        ? platform === "mac"
+          ? "meta"
+          : "ctrl"
+        : (step.key as "meta" | "ctrl" | "alt" | "shift");
+
+    if (!matchesStandaloneModifierKey(event, targetModifier)) {
+      return false;
+    }
+
+    if (targetModifier !== "meta" && actualMeta !== expectedMeta) return false;
+    if (targetModifier !== "ctrl" && actualCtrl !== expectedCtrl) return false;
+    if (targetModifier !== "alt" && actualAlt !== expectedAlt) return false;
+    if (targetModifier !== "shift" && actualShift !== expectedShift) return false;
+
+    return true;
+  }
+
   if (actualMeta !== expectedMeta) return false;
   if (actualCtrl !== expectedCtrl) return false;
   if (actualAlt !== expectedAlt) return false;
@@ -239,12 +304,16 @@ export function matchesHotkeyStep(
     return true;
   }
 
-  // Fallback to physical event.code for Alt/Option-transformed characters on macOS
-  // (e.g. Option+X -> key: "≈", code: "KeyX") and Shift-transformed punctuation
-  // (e.g. "shift+/" -> key: "?", code: "Slash") or Dead keys.
+  // Fallback to physical event.code for Alt/Option-transformed non-letter characters
+  // (e.g. macOS Option+X -> key: "≈", code: "KeyX"), Shift-transformed punctuation
+  // (e.g. "shift+/" -> key: "?", code: "Slash"), or Dead/Unidentified keys.
+  // Preserve logical letter identity on international layouts (QWERTZ/AZERTY).
   const shouldCheckCode =
-    actualAlt ||
-    (actualShift && expectedShift) ||
+    (actualAlt && !isAsciiLetter(normalizedEventKey)) ||
+    (actualShift &&
+      expectedShift &&
+      !isAsciiLetter(step.key) &&
+      !isAsciiLetter(normalizedEventKey)) ||
     event.key === "Dead" ||
     event.key === "Unidentified";
 
@@ -346,7 +415,7 @@ export function createSequenceTracker(
 ): SequenceTracker {
   const timeoutMs = options?.timeoutMs ?? 1000;
   const now = options?.now ?? Date.now;
-  let cursors = new Map<string, PendingCursor>();
+  let cursors = new Map<string, PendingCursor[]>();
 
   return {
     get pendingCount() {
@@ -373,7 +442,8 @@ export function createSequenceTracker(
 
       const timestamp = now();
       const matched: T[] = [];
-      const nextCursors = new Map<string, PendingCursor>();
+      const nextCursors = new Map<string, PendingCursor[]>();
+      const carriedRepeatKeys = new Set<string>();
       const target = resolveEventTarget(event);
 
       for (const candidate of candidates) {
@@ -382,7 +452,18 @@ export function createSequenceTracker(
           continue;
         }
 
+        const existingList = cursors.get(key);
+        const aliveCursors = existingList
+          ? existingList.filter((c) => timestamp - c.updatedAt <= timeoutMs)
+          : [];
+
+        // Ignored auto-repeat events must not cancel in-progress sequences
+        // or refresh their original timestamps.
         if (event.repeat && !itemOpts?.allowRepeat) {
+          if (aliveCursors.length > 0) {
+            nextCursors.set(key, aliveCursors);
+            carriedRepeatKeys.add(key);
+          }
           continue;
         }
 
@@ -394,40 +475,64 @@ export function createSequenceTracker(
         }
 
         const resolvedPlatform = itemOpts?.platform ?? platform;
-        const existing = cursors.get(key);
-        const isAlive =
-          existing !== undefined && timestamp - existing.updatedAt <= timeoutMs;
-        const currentIndex = isAlive ? existing.stepIndex : 0;
-        const expectedStep = combo.steps[currentIndex];
+        let candidateMatched = false;
+        const nextByIndex = new Map<number, PendingCursor>();
 
-        if (
-          expectedStep &&
-          matchesHotkeyStep(event, expectedStep, { platform: resolvedPlatform })
-        ) {
-          const nextIndex = currentIndex + 1;
-          if (nextIndex >= combo.steps.length) {
-            matched.push(payload);
-          } else {
-            nextCursors.set(key, { stepIndex: nextIndex, updatedAt: timestamp });
+        // Try advancing every viable prefix cursor for this candidate
+        for (const cursor of aliveCursors) {
+          const expectedStep = combo.steps[cursor.stepIndex];
+          if (
+            expectedStep &&
+            matchesHotkeyStep(event, expectedStep, { platform: resolvedPlatform })
+          ) {
+            const nextIndex = cursor.stepIndex + 1;
+            if (nextIndex >= combo.steps.length) {
+              candidateMatched = true;
+            } else if (!nextByIndex.has(nextIndex)) {
+              nextByIndex.set(nextIndex, {
+                stepIndex: nextIndex,
+                updatedAt: timestamp,
+              });
+            }
           }
-          continue;
         }
 
-        // If mid-sequence failed, allow restarting from step 0 on the same keypress
-        if (currentIndex > 0) {
+        if (candidateMatched) {
+          matched.push(payload);
+        } else {
+          // Also check starting a new prefix from step 0 so overlapping prefixes
+          // (e.g. "g g h" on "g g g h") remain reachable.
           const firstStep = combo.steps[0];
           if (
             firstStep &&
-            matchesHotkeyStep(event, firstStep, { platform: resolvedPlatform })
+            matchesHotkeyStep(event, firstStep, { platform: resolvedPlatform }) &&
+            !nextByIndex.has(1)
           ) {
-            nextCursors.set(key, { stepIndex: 1, updatedAt: timestamp });
+            nextByIndex.set(1, { stepIndex: 1, updatedAt: timestamp });
+          }
+
+          if (nextByIndex.size > 0) {
+            nextCursors.set(key, Array.from(nextByIndex.values()));
           }
         }
       }
 
-      // Once any sequence completes, clear all pending prefixes cleanly
+      // When any sequence completes, preserve viable longer prefixes that extended
+      // an existing sequence (stepIndex > 1) as well as repeat-preserved cursors,
+      // while dropping brand-new step-1 starts triggered by the completing keystroke.
       if (matched.length > 0) {
-        cursors = new Map();
+        const surviving = new Map<string, PendingCursor[]>();
+        for (const [key, list] of nextCursors.entries()) {
+          if (carriedRepeatKeys.has(key)) {
+            surviving.set(key, list);
+          } else {
+            const extended = list.filter((c) => c.stepIndex > 1);
+            if (extended.length > 0) {
+              surviving.set(key, extended);
+            }
+          }
+        }
+        cursors = surviving;
       } else {
         cursors = nextCursors;
       }

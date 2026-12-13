@@ -4,6 +4,7 @@ import {
   getDisplayKeys,
 } from "./format";
 import { isScopeActive } from "./matcher";
+import { normalizeComboAliases } from "./parser";
 import { detectPlatform } from "./platform";
 import { isHotkeySchema } from "./schema";
 import type {
@@ -119,7 +120,11 @@ export function toCommandItems(
       continue;
     }
 
-    const shortcut = entry.primaryKey || entry.keys[0] || "";
+    const shortcuts = normalizeComboAliases(entry.keys);
+    const primaryCandidates = entry.primaryKey
+      ? normalizeComboAliases(entry.primaryKey)
+      : [];
+    const shortcut = primaryCandidates[0] ?? shortcuts[0] ?? "";
     const displaySteps = shortcut
       ? formatHotkeySteps(shortcut, { platform, style })
       : [];
@@ -146,7 +151,7 @@ export function toCommandItems(
       category: entry.category?.trim() || defaultCategory,
       keywords: entry.keywords ?? [],
       shortcut,
-      shortcuts: entry.keys,
+      shortcuts,
       displayKeys,
       displaySteps,
       displayShortcut,
@@ -154,16 +159,14 @@ export function toCommandItems(
       scopes: entry.scopes,
       meta: entry.meta,
       onSelect: () => {
-        if (disabled) {
+        if (disabled || !resolvedHandler) {
           return;
         }
-        if (resolvedHandler) {
-          const syntheticEvent =
-            typeof KeyboardEvent !== "undefined"
-              ? new KeyboardEvent("keydown")
-              : ({} as KeyboardEvent);
-          resolvedHandler(syntheticEvent);
-        }
+        const syntheticEvent =
+          typeof KeyboardEvent !== "undefined"
+            ? new KeyboardEvent("keydown")
+            : ({} as KeyboardEvent);
+        resolvedHandler(syntheticEvent);
         options?.onAfterSelect?.(item);
       },
     };

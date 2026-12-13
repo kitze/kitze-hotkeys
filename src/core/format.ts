@@ -206,14 +206,14 @@ export function formatKeyToken(
     ) {
       return platform === "windows" ? "Win" : "Super";
     }
-    if (explicitStyle === "text" && lower in NON_MAC_TEXT_OVERRIDES) {
+    if (style === "text" && lower in NON_MAC_TEXT_OVERRIDES) {
       return NON_MAC_TEXT_OVERRIDES[lower]!;
     }
     if (lower in NON_MAC_LABELS) {
       return NON_MAC_LABELS[lower]!;
     }
     const normalized = normalizeKeyToken(trimmed);
-    if (explicitStyle === "text" && normalized in NON_MAC_TEXT_OVERRIDES) {
+    if (style === "text" && normalized in NON_MAC_TEXT_OVERRIDES) {
       return NON_MAC_TEXT_OVERRIDES[normalized]!;
     }
     if (normalized in NON_MAC_LABELS) {
@@ -368,7 +368,8 @@ export function splitShortcutTokens(
     return tokens.length > 0 ? [tokens] : [];
   }
 
-  const raw = (shortcut as string).trim();
+  const value = shortcut as string;
+  const raw = value === " " ? value : value.trim();
   if (!raw) {
     return [];
   }
@@ -383,5 +384,10 @@ export function splitShortcutTokens(
     return parts.length > 0 ? [parts] : [];
   }
 
-  return formatHotkeySteps(raw, options);
+  const parsedCombos = parseHotkeyCombos(raw);
+  const first = parsedCombos[0];
+  if (!first) {
+    return [];
+  }
+  return first.steps.map((step) => formatParsedStep(step, options));
 }

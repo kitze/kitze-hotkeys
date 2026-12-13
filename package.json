@@ -1,6 +1,6 @@
 {
   "name": "@kitze/hotkeys",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Typed React hotkeys schema, provider, OS-aware Kbd components, cheatsheet, and command-palette adapter",
   "type": "module",
   "sideEffects": false,
